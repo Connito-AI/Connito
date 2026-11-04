@@ -1,7 +1,8 @@
 """Blend the prompt validator's weights, published on prompt-record, into the training validator's.
 
 The round's weight submission passes its miner weights through `ablend_prompt_weights` before the subnet-owner
-share, behind `evaluation.prompt_blend`; the fallbacks never blend. Any doubt about the payload submits training only.
+share, behind `evaluation.prompt_blend`; the fallbacks never blend. A fetch that gets nothing back reuses the last
+payload fetched, if it still passes every check; with nothing usable, the prompt part goes to uid 0.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import urllib3
 
 from connito.shared.app_logging import structlog
 from connito.shared.btauth import wallet_signer
-from connito.shared.chain import reserve_subnet_owner_share
+from connito.shared.chain import SUBNET_OWNER_UID, reserve_subnet_owner_share
 from connito.shared.helper import get_with_retry
 
 logger = structlog.get_logger(__name__)
@@ -31,11 +32,17 @@ BLEND_DEADLINE_S = 15.0  # the whole blend: metagraph read, fetch, cycle-api and
 DEADLINE_GRACE_S = 1.0  # the async side waits this past the deadline for the thread's own answer
 TRAINING_CYCLES_PER_PROMPT_CYCLE = 13  # prompt-record's prompt cycle, as the prompt validator's scoring_cycle_k
 MAX_AGE_PROMPT_CYCLES = 2
-TRAINING_ONLY = "prompt blend: submitting training weights only"
+DRY_RUN = "prompt blend dry run: submitting training weights only"
+BLENDED = "prompt blend: submitting blended weights"
+REDIRECTED = "prompt blend: prompt part to uid 0"
 
 
 class BlendRefused(Exception):
-    """The reason this round submits training weights only."""
+    """The reason this round has no usable prompt weights."""
+
+
+class _Unreachable(BlendRefused):
+    """No payload came back: a transport or HTTP failure, which the last fetched payload may stand in for."""
 
 
 class _Late(Exception):
@@ -92,18 +99,18 @@ def fetch_prompt_weights(url: str, route: str, wallet, deadline: float) -> Promp
         with requests.get(url.rstrip("/") + route, headers=headers, timeout=FETCH_TIMEOUT_S, stream=True,
                           allow_redirects=False) as resp:
             if resp.status_code == 404:
-                raise BlendRefused("nothing published yet (404)")
+                raise _Unreachable("nothing published yet (404)")
             if resp.status_code != 200:
-                raise BlendRefused(f"fetch failed: HTTP {resp.status_code}")
+                raise _Unreachable(f"fetch failed: HTTP {resp.status_code}")
             # read1 returns what has arrived rather than waiting for a full piece.
             while chunk := resp.raw.read1(READ_BYTES):
                 body += chunk
                 if len(body) > MAX_BODY_BYTES:
-                    raise BlendRefused(f"body over {MAX_BODY_BYTES} bytes")
+                    raise _Unreachable(f"body over {MAX_BODY_BYTES} bytes")
                 if time.monotonic() > deadline:
-                    raise BlendRefused("fetch past the blend's deadline")
+                    raise _Unreachable("fetch past the blend's deadline")
     except (requests.RequestException, urllib3.exceptions.HTTPError) as e:
-        raise BlendRefused(f"fetch failed: {type(e).__name__}") from None
+        raise _Unreachable(f"fetch failed: {type(e).__name__}") from None
     try:
         payload = json.loads(body)
     except ValueError:
@@ -156,16 +163,29 @@ class _Prompt:
     by_uid: dict[int, float]
     off_metagraph: int
     on_validators: int
+    reused: str | None  # the failed fetch's reason, if the last accepted payload stood in
+
+
+_last_fetched: PromptWeights | None = None  # stands in, checked in full, when a fetch gets nothing back
 
 
 def _prompt_uid_weights(config, cfg, wallet, metagraph, deadline: float) -> _Prompt:
     """The checked payload and its weights by uid, less hotkeys off the metagraph and validators' uids."""
+    global _last_fetched
     if not cfg.prompt_blend_validator_hotkey:
         raise BlendRefused("no prompt_blend_validator_hotkey configured")
     if not cfg.prompt_blend_rules_sha256:
         raise BlendRefused("no prompt_blend_rules_sha256 configured")
     route = TEST_WEIGHTS_ROUTE if cfg.prompt_blend_test_route else WEIGHTS_ROUTE
-    published = fetch_prompt_weights(cfg.prompt_blend_url, route, wallet, deadline)
+    reused = None
+    try:
+        published = fetch_prompt_weights(cfg.prompt_blend_url, route, wallet, deadline)
+    except _Unreachable as e:
+        if _last_fetched is None or cfg.prompt_blend_test_route:
+            raise
+        published, reused = _last_fetched, str(e)
+    else:
+        _last_fetched = published
     if published.validator_hotkey != cfg.prompt_blend_validator_hotkey:
         raise BlendRefused(f"published by {published.validator_hotkey}, not the configured prompt validator")
     if published.rules_sha256 not in cfg.prompt_blend_rules_sha256:
@@ -174,7 +194,8 @@ def _prompt_uid_weights(config, cfg, wallet, metagraph, deadline: float) -> _Pro
     if not cfg.prompt_blend_test_route:
         current = current_prompt_cycle(config)
         if not 0 <= current - published.cycle_id <= MAX_AGE_PROMPT_CYCLES:
-            raise BlendRefused(f"cycle_id {published.cycle_id} too far from the current prompt cycle {current}")
+            raise BlendRefused(f"cycle_id {published.cycle_id} too far from the current prompt cycle {current}"
+                               + (f", reused after: {reused}" if reused else ""))
     uid_of = {hk: uid for uid, hk in enumerate(metagraph.hotkeys)}
     # A validator's uid earns nothing from miner weights, and weight on our own uid would be a self-vote.
     excluded = _validator_uids(config, uid_of) | {uid_of.get(wallet.hotkey.ss58_address, -1)}
@@ -183,7 +204,21 @@ def _prompt_uid_weights(config, cfg, wallet, metagraph, deadline: float) -> _Pro
     off_metagraph = sum(1 for hk in published.weights if hk not in uid_of)
     if sum(by_uid.values()) <= 0:
         raise BlendRefused(f"no prompt weight left ({off_metagraph} hotkeys not on the metagraph)")
-    return _Prompt(published, by_uid, off_metagraph, len(on_metagraph) - len(by_uid))
+    return _Prompt(published, by_uid, off_metagraph, len(on_metagraph) - len(by_uid), reused)
+
+
+def _clean(weights: dict[int, float]) -> dict[int, float]:
+    """The finite, positive training weights; with none, uid 0 takes training's part, as when its top group is empty."""
+    return {uid: w for uid, w in weights.items() if math.isfinite(w) and w > 0} or {SUBNET_OWNER_UID: 1.0}
+
+
+def _without_prompt(cfg, train: dict[int, float], reason: str) -> dict[int, float]:
+    """No usable prompt weights: their share goes to uid 0."""
+    if cfg.prompt_blend == "dry_run":
+        logger.warning(DRY_RUN, path="redirected", reason=reason)
+        return train
+    logger.warning(REDIRECTED, path="redirected", reason=reason, share=cfg.prompt_blend_share)
+    return blend(_clean(train), {SUBNET_OWNER_UID: 1.0}, cfg.prompt_blend_share)
 
 
 def _compact(weights: dict[int, float]) -> dict[int, float]:
@@ -191,17 +226,16 @@ def _compact(weights: dict[int, float]) -> dict[int, float]:
 
 
 def blend_prompt_weights(config, wallet, train: dict[int, float], metagraph, deadline: float) -> dict[int, float]:
-    """The miner weights to submit: `train` unless the switch is on and the published prompt weights pass every check.
+    """The miner weights to submit: `train` blended with the published prompt weights, fresh or reused, if they pass
+    every check; else `train` with the prompt part on uid 0. A dry run logs which and submits `train`.
 
-    A failure is logged with its reason and submits `train`. The caller stops waiting soon after `deadline`
-    (time.monotonic): a late result is discarded, logged at debug only, and raises _Late for the caller to report.
+    The caller stops waiting soon after `deadline` (time.monotonic): a late result is discarded, logged at debug only,
+    and raises _Late for the caller to report.
     """
     cfg = config.evaluation
     mode = cfg.prompt_blend
     try:
-        clean = {uid: w for uid, w in train.items() if math.isfinite(w) and w > 0}
-        if not clean:
-            raise BlendRefused("no training weight to blend with")
+        clean = _clean(train)
         prompt = _prompt_uid_weights(config, cfg, wallet, metagraph, deadline)
         blended = blend(clean, prompt.by_uid, cfg.prompt_blend_share)
         if time.monotonic() > deadline:
@@ -211,22 +245,23 @@ def blend_prompt_weights(config, wallet, train: dict[int, float], metagraph, dea
             logger.debug("prompt blend: result discarded after the deadline", mode=mode)
             raise _Late from None
         reason = str(e) if isinstance(e, BlendRefused) else f"error: {type(e).__name__}"
-        logger.warning(TRAINING_ONLY, mode=mode, reason=reason)
-        return train
+        return _without_prompt(cfg, train, reason)
     fields = dict(
+        path="reused" if prompt.reused else "fresh",
+        **({"fetch_error": prompt.reused} if prompt.reused else {}),
         cycle_id=prompt.published.cycle_id,
         prompt_hotkeys={uid: metagraph.hotkeys[uid] for uid in sorted(prompt.by_uid)},  # to check uid ↔ hotkey
         dropped_off_metagraph=prompt.off_metagraph,
         dropped_on_validators=prompt.on_validators,
-        dropped_training=len(train) - len(clean),
+        dropped_training=sum(1 for w in train.values() if not (math.isfinite(w) and w > 0)),
         share=cfg.prompt_blend_share,
         blended=_compact(blended),
         with_owner_share=_compact(reserve_subnet_owner_share(blended)),
     )
     if mode == "dry_run":
-        logger.info("prompt blend dry run: submitting training weights only", **fields)
+        logger.info(DRY_RUN, **fields)
         return train
-    logger.info("prompt blend: submitting blended weights", **fields)
+    logger.info(BLENDED, **fields)
     return blended
 
 
@@ -250,5 +285,4 @@ async def ablend_prompt_weights(config, wallet, train: dict[int, float], async_s
     except Exception as e:
         late = isinstance(e, asyncio.TimeoutError | _Late)
         reason = f"past the {BLEND_DEADLINE_S:g} s deadline" if late else f"async: {type(e).__name__}"
-        logger.warning(TRAINING_ONLY, mode=mode, reason=reason)
-        return train
+        return _without_prompt(config.evaluation, train, reason)
