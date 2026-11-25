@@ -159,6 +159,24 @@ def test_config_and_base_shard_move_to_the_new_task(config, gates, lock, model) 
     assert state.base_shard.is_file()
 
 
+def test_with_no_model_loaded_only_config_moves(config, gates, lock) -> None:
+    state = _switch(config, gates, lock, TARGET, model=None)
+
+    assert (config.task.expert_group_name, config.task.exp.group_id) == (TARGET, 7)
+    assert (state.eval_model, state.base_shard) == (None, None)
+    assert not (Path(config.ckpt.checkpoint_path) / "pretrained" / "model_expgroup_7.safetensors").exists()
+
+
+@pytest.mark.parametrize("gate", ["eval_window", "merge"])
+def test_with_no_model_loaded_the_switch_is_still_refused_mid_round(config, gates, lock, gate) -> None:
+    eval_window, merge = gates
+    (eval_window if gate == "eval_window" else merge).set()
+
+    with pytest.raises(RuntimeError, match="mid-round"):
+        _switch(config, gates, lock, TARGET, model=None)
+    assert config.task.expert_group_name == SHIPPED
+
+
 @pytest.mark.parametrize("gate", ["eval_window", "merge"])
 def test_switch_is_refused_mid_round(config, gates, lock, model, gate) -> None:
     eval_window, merge = gates
