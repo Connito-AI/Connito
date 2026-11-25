@@ -1,0 +1,24 @@
+# Optional override: run the validator with no GPU, for a validator that loads no model.
+#
+# Only for a validator whose config turns the background workers off:
+#
+#   evaluation:
+#     background_worker_enabled: false
+#
+# With the workers off nothing is evaluated, so the validator loads no model
+# and commits the no-winner hash computed from the residual's shapes alone.
+# A validator that still evaluates needs the GPU: keep it on the base file.
+#
+# Activate by setting in connito/validator/docker/.env:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.no-model.override.yml
+#
+# `!reset` needs Docker Compose v2.24.4 or later (`docker compose version`).
+
+services:
+  validator:
+    # Drops the base file's NVIDIA device reservation: no GPU is passed in.
+    deploy: !reset {}
+    environment:
+      # No CUDA device inside the container; torch runs on the CPU.
+      CUDA_VISIBLE_DEVICES: ""

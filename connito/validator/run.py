@@ -104,7 +104,7 @@ from connito.validator import cohort_state as cohort_state_module
 from connito.validator.background_download_worker import BackgroundDownloadWorker
 from connito.validator.background_eval_worker import BackgroundEvalWorker
 from connito.validator.chain_submitter import ChainSubmitter, observer_mode_enabled
-from connito.validator.distribute import unadvertised_model_hash
+from connito.validator.distribute import unadvertised_model_hash, unadvertised_model_hash_from_shapes
 from connito.validator.evaluator import (
     build_submission_uid_weights,
     finalize_round_scores,
@@ -544,10 +544,11 @@ def _shutdown_background_workers(
 
 @dataclass
 class TaskScopedState:
-    """The values `run` binds at boot and rebinds when the active task changes."""
+    """The values `run` binds at boot and rebinds when the active task changes; no model and no shard with the
+    background workers off."""
 
-    eval_model: nn.Module
-    base_shard: Path
+    eval_model: nn.Module | None
+    base_shard: Path | None
     baseline_ref: dict[str, object] = field(default_factory=dict)
 
 
@@ -555,7 +556,7 @@ def _switch_task(
     config: ValidatorConfig,
     new_task: str,
     *,
-    eval_model: nn.Module,
+    eval_model: nn.Module | None,
     eval_window_active: threading.Event,
     merge_phase_active: threading.Event,
     gpu_eval_lock: threading.Lock,
@@ -581,6 +582,9 @@ def _switch_task(
     would repopulate a cleared dict with the previous group's shard. Costs one
     cycle with no model advance, which `run` already handles.
 
+    With no model loaded (the background workers off) only config moves:
+    there is no residual to reinstall and no base shard to write.
+
     Called from `_maybe_switch_task` once per cycle.
     """
     if eval_window_active.is_set() or merge_phase_active.is_set():
@@ -592,6 +596,10 @@ def _switch_task(
 
     previous_task, previous_exp = config.task.expert_group_name, config.task.exp
     config.switch_active_task(new_task)
+    if eval_model is None:
+        logger.info("Switched active task, no model loaded", previous_task=previous_task, task=new_task,
+                    group_id=config.task.exp.group_id)
+        return TaskScopedState(eval_model=None, base_shard=None)
     # Locked: a miner overlay between install and write would become the base.
     with gpu_eval_lock:
         try:
@@ -683,8 +691,9 @@ class RoundCommit(NamedTuple):
     hf_revision: str | None  # None: nothing for miners to fetch this cycle
 
 
-def _round_commit(baseline_ref: dict[str, object], base_shard: Path) -> RoundCommit:
-    """Take the baseline published at finalize; without one, the hash every unadvertising validator shares."""
+def _round_commit(baseline_ref: dict[str, object], base_shard: Path | None, config: ValidatorConfig) -> RoundCommit:
+    """Take the baseline published at finalize; without one, the hash every unadvertising validator shares, from
+    the base shard or, with no model loaded, from the residual's shapes."""
     baseline = dict(baseline_ref)
     baseline_ref.clear()
     revision = baseline.get("revision")
@@ -694,6 +703,8 @@ def _round_commit(baseline_ref: dict[str, object], base_shard: Path) -> RoundCom
         return RoundCommit(str(baseline["model_hash"]), str(revision))
     logger.warning("No baseline to advertise this cycle; committing without HF coordinates",
                    has_revision=bool(revision))
+    if base_shard is None:
+        return RoundCommit(unadvertised_model_hash_from_shapes(config), None)
     return RoundCommit(unadvertised_model_hash(base_shard), None)
 
 
@@ -707,6 +718,14 @@ def setup_training(config, device: torch.device) -> TaskScopedState:
     )
     logger.info("Training setup complete", device=str(device), base_shard=str(base_shard))
     return TaskScopedState(eval_model=eval_model, base_shard=base_shard)
+
+
+def _boot_state(config: ValidatorConfig, device: torch.device) -> TaskScopedState:
+    """The model and its base shard; neither with the background workers off, since nothing evaluates."""
+    if not config.evaluation.background_worker_enabled:
+        logger.info("Background workers off: no model loaded, the no-winner hash comes from the residual's shapes")
+        return TaskScopedState(eval_model=None, base_shard=None)
+    return setup_training(config, device)
 
 
 def run(rank: int, world_size: int, config: ValidatorConfig, pkg_version: str = "") -> None:
@@ -778,7 +797,7 @@ def run(rank: int, world_size: int, config: ValidatorConfig, pkg_version: str = 
     # === set up training ===
     # state.baseline_ref: coordinates of the baseline published at finalize, read by
     # the next ValidatorCommit. Empty means "nothing to advertise this cycle".
-    state = setup_training(config, device)
+    state = _boot_state(config, device)
 
     global_opt_step = 0
 
@@ -1516,7 +1535,7 @@ def run(rank: int, world_size: int, config: ValidatorConfig, pkg_version: str = 
                 max_chain_repo_chars=VALIDATOR_COMMIT_MAX_HF_REPO_ID_CHARS,
             )
             # Without a baseline this keeps the commit cadence, handing miners nothing to fetch.
-            commit = _round_commit(state.baseline_ref, state.base_shard)
+            commit = _round_commit(state.baseline_ref, state.base_shard, config)
             advertise = commit.hf_revision is not None
             commit_ckpt = ModelCheckpoint(model_hash=commit.model_hash)
             if not observer_mode_enabled():

@@ -19,6 +19,8 @@ import threading
 import time
 from pathlib import Path
 
+import torch
+
 from connito.shared.app_logging import structlog
 from connito.shared.helper import (
     find_submission_for_hotkey,
@@ -30,6 +32,7 @@ from connito.shared.hf_distribute import (
     resolve_hf_token,
     upload_checkpoint_to_hf_subprocess,
 )
+from connito.shared.modeling.residual import residual_shapes
 
 logger = structlog.get_logger(__name__)
 
@@ -132,6 +135,12 @@ def unadvertised_model_hash(base_shard: Path) -> str:
     """The no-winner commit hash: `down_proj` only, zero in every draw, so all such validators pool their stake."""
     base = load_state_dict_from_path(str(base_shard))
     return get_model_hash({k: t for k, t in base.items() if ".down_proj." in k}, hex=True)
+
+
+def unadvertised_model_hash_from_shapes(config) -> str:
+    """The same hash with no model loaded: `down_proj` is all zeros, so its shapes and dtypes alone give it."""
+    return get_model_hash({k: torch.zeros(s.shape, dtype=s.dtype) for k, s in residual_shapes(config).items()
+                           if ".down_proj." in k}, hex=True)
 
 
 def _sha256_file(path: Path, chunk_bytes: int = 8 * 1024 * 1024) -> str:
