@@ -842,7 +842,8 @@ def run(rank: int, world_size: int, config: ValidatorConfig, pkg_version: str = 
     _skipped_live_journal = None
     try:
         from connito.validator import round_journal as _rj_recover
-        _journals = _rj_recover.scan(config.ckpt.checkpoint_path)
+        # Loss eval off: no replay and no republish, or the last loss round's scores reappear at every boot.
+        _journals = _rj_recover.scan(config.ckpt.checkpoint_path) if config.evaluation.background_worker_enabled else []
         _live_round_id = None
         try:
             _prev = get_blocks_from_previous_phase_from_api(config)
@@ -1084,11 +1085,13 @@ def run(rank: int, world_size: int, config: ValidatorConfig, pkg_version: str = 
             pending_round: Round | None = round_ref.current
             scheduled_round_weights = False
             if pending_round is not None and not pending_round.weights_submitted:
-                finalize_round_scores(
-                    round_obj=pending_round,
-                    score_aggregator=score_aggregator,
-                    score_path=score_path,
-                )
+                # Loss eval off: nothing was scored, and finalize would write 0 for every invalid commit.
+                if config.evaluation.background_worker_enabled:
+                    finalize_round_scores(
+                        round_obj=pending_round,
+                        score_aggregator=score_aggregator,
+                        score_path=score_path,
+                    )
                 # Off the main loop: a ~3 GB upload must not sit between here
                 # and MinerCommit1. Daemon so it can never hold up shutdown.
                 from connito.validator.distribute import (

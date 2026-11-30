@@ -7,6 +7,7 @@ exited 0 with the round lost. No network: the chain is a fake.
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -264,6 +265,7 @@ def driver(tmp_path):
         "ValidatorChainCommit", "SignedModelHashChainCommit", "ModelCheckpoint", "_round_commit", "cleanup",
         "check_phase_expired", "prune_submissions_outside_window", "finalize_round_scores", "get_status",
         "wait_till", "freeze_before_deadline", "build_submission_uid_weights",
+        "BackgroundDownloadWorker", "BackgroundEvalWorker", "resume_open_round",
     )}
     stubs.update(
         setup_chain_worker=MagicMock(return_value=(MagicMock(), MagicMock(), lite)),
@@ -277,7 +279,7 @@ def driver(tmp_path):
     with patch.multiple(run_mod, **stubs), \
             patch("connito.validator.distribute.publish_round_baseline"), \
             patch("connito.validator.distribute.publish_round_podium"):
-        yield SimpleNamespace(run=lambda: run_mod.run(0, 1, config), refs=refs, lite=lite, **stubs)
+        yield SimpleNamespace(run=lambda: run_mod.run(0, 1, config), config=config, refs=refs, lite=lite, **stubs)
 
 
 def _script(*, stop_at: tuple[int, str]):
@@ -335,6 +337,7 @@ def test_skip_that_overran_into_merge_goes_straight_to_validator_commit(driver):
 
 
 def test_skipped_round_is_not_refinalized_and_stale_weights_fall_back(driver):
+    driver.config.evaluation.background_worker_enabled = True
     wait_till, state = _script(stop_at=(3, PhaseNames.validate))
     driver.wait_till.side_effect = wait_till
     round_a = _frozen(1000, weights_submitted=False)
@@ -355,6 +358,20 @@ def test_skipped_round_is_not_refinalized_and_stale_weights_fall_back(driver):
     # Round A is finalized and weighted once; after the skip, stale weights take the
     # fallback (equal split plus owner share), never a re-run of round A.
     assert calls == [("finalize", 2), ("round_weights", 2), ("fallback", 3)]
+
+
+def test_with_loss_eval_off_rounds_are_weighted_but_nothing_is_finalized_or_replayed(driver):
+    driver.wait_till.side_effect, _ = _script(stop_at=(3, PhaseNames.validate))
+    round_a, round_b = _frozen(1000, weights_submitted=False), _frozen(2000, weights_submitted=False)
+    driver.freeze_before_deadline.side_effect = [round_a, round_b, _frozen(3000)]
+    with patch("connito.validator.round_journal.scan", return_value=[Path("round_500.json")]), \
+            patch.object(run_mod, "_finalize_journal_file") as replay, pytest.raises(KeyboardInterrupt):
+        driver.run()
+
+    replay.assert_not_called()
+    driver.finalize_round_scores.assert_not_called()
+    weighted = driver.ChainSubmitter.return_value.async_submit_weight.call_args_list
+    assert [c.args[0] for c in weighted] == [round_a.new_round, round_b.new_round]
 
 
 def test_unexpected_error_in_the_loop_exits_non_zero(driver):
