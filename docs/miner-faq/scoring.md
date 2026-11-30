@@ -7,7 +7,7 @@ produces it.
 ## How chain weights are set: prompt weights plus the owner share
 
 Validators do not evaluate miners' trained residual shards for loss. Every
-cycle, each validator still submits chain weights, built from the **prompt
+cycle, each validator submits chain weights, built from the **prompt
 weights**: the per-hotkey weights that the prompt validator publishes to the
 gateway's prompt archive from its scoring of the prompt tasks (for one such
 task, see `earnings-forecast.md`).
@@ -16,7 +16,12 @@ The validator's on-chain vector is:
 
 - **25 % to UID 0**, the subnet owner (`SUBNET_OWNER_WEIGHT_SHARE = 0.25`),
   reserved on every submission;
-- **75 % split in proportion to the prompt weights.**
+- **75 %, the miner part:** a share `evaluation.prompt_blend_share` of it is
+  split in proportion to the prompt weights, and the rest goes to UID 0,
+  because with loss evaluation off the training part is empty. With
+  `prompt_blend` `off` or `dry_run` (the defaults are `off` and 0.2), the
+  prompt weights are not used and all 75 % goes to UID 0. UID 0's validator
+  runs `on` with share 1.0, so its 75 % follows the prompt weights.
 
 Before using the published weights, the validator checks them: they must come
 from the configured prompt validator hotkey, carry an accepted rules hash, and
@@ -25,10 +30,12 @@ metagraph and drops hotkeys that are not registered, validators' UIDs, and its
 own UID. If a fetch gets nothing back, it reuses the last payload it fetched,
 provided that payload still passes every check.
 
-**If no usable prompt weights remain**, the 75 % goes to UID 0 as well, and
-the validator logs `prompt blend: prompt part to uid 0` with the reason.
+**If no usable prompt weights remain**, the prompt part goes to UID 0 as well,
+and the validator logs `prompt blend: prompt part to uid 0` with the reason.
 
 Code: `connito/validator/prompt_blend.py:blend_prompt_weights`,
+`connito/validator/prompt_blend.py:blend`,
+`connito/validator/prompt_blend.py:_clean`,
 `connito/validator/prompt_blend.py:_prompt_uid_weights`,
 `connito/validator/chain_submitter.py:ChainSubmitter._submit_weight_one`,
 `connito/shared/chain.py:reserve_subnet_owner_share`.
@@ -63,10 +70,11 @@ aggregate of every validator's submitted weight for a miner: the sum over
 validators of `stake(v) × w_v(uid)`, normalized. The dashboard derives it
 from `metagraph.weights` and stake; the validator does not record it.
 
-Every validator uses the same published prompt weights, so their vectors are
-close. They differ when one validator could not use the prompt weights that
-cycle (its 75 % went to UID 0), when it submitted stale-weights fallback
-weights instead, and because each validator drops its own UID.
+Validators that blend at share 1.0 use the same published prompt weights, so
+their vectors are close. They differ when a validator blends below 1.0 or not
+at all (that part goes to UID 0), when one could not use the prompt weights
+that cycle (its prompt part went to UID 0), when it submitted stale-weights
+fallback weights instead, and because each validator drops its own UID.
 
 Code: `connito/shared/chain.py:submit_weights`,
 `connito/validator/prompt_blend.py:_prompt_uid_weights`.
@@ -76,11 +84,13 @@ Code: `connito/shared/chain.py:submit_weights`,
 UID 0 always receives the 25 % owner reserve. A validator sends nearly all of
 its weight to UID 0 when:
 
-1. **It has no usable prompt weights** — the prompt archive was unreachable
+1. **It blends below share 1.0, or not at all** (`prompt_blend` `off` or
+   `dry_run`): that part of the 75 % goes to UID 0.
+2. **It has no usable prompt weights** — the prompt archive was unreachable
    with no earlier payload to reuse, the payload failed a check (wrong
    publisher, rules hash not accepted, more than 2 prompt cycles old), or none
-   of its hotkeys is a registered miner. The 75 % prompt part goes to UID 0.
-2. **Stale-weights fallback** — the validator did not submit weights in
+   of its hotkeys is a registered miner. The prompt part goes to UID 0.
+3. **Stale-weights fallback** — the validator did not submit weights in
    `cycle_length` blocks (for example, it was down).
    `_submit_fallback_weights` copies peer consensus: even weight to the top-3
    miners other validators weight, with the same 25 % for UID 0. If no peer
@@ -91,8 +101,10 @@ its weight to UID 0 when:
 > the on-chain effect is owner emission.
 
 Code: `connito/validator/prompt_blend.py:_without_prompt`,
+`connito/validator/prompt_blend.py:blend`,
 `connito/shared/chain.py:_submit_fallback_weights` and
-`_asubmit_fallback_weights`, `connito/shared/chain.py:reserve_subnet_owner_share`.
+`_asubmit_fallback_weights`,
+`connito/shared/chain.py:reserve_subnet_owner_share`.
 
 ## Which baseline miners start from
 

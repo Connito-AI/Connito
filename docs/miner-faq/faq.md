@@ -6,12 +6,11 @@ entry ends with a `Code:` pointer; longer answers link to a dedicated doc.
 ## Why is the subnet "burning" 97 % of emission?
 
 **Short answer:** It's not a burn. Every weight submission reserves **25 %**
-for UID 0 (the subnet owner, `SUBNET_OWNER_WEIGHT_SHARE`); the other 75 % is
-split in proportion to the prompt weights that the prompt validator
-publishes. When a validator has no usable prompt weights (unreachable, too
-old, from the wrong publisher, or naming no registered miner), that 75 % goes
-to UID 0 too. UID 0 receives the TAO; nothing is destroyed. See `scoring.md`
-for the long version.
+for UID 0 (the subnet owner, `SUBNET_OWNER_WEIGHT_SHARE`); at
+`prompt_blend_share` 1.0 (as on UID 0), the other 75 % follows the prompt
+weights. Any share a validator does not blend, or blends without usable prompt
+weights, goes to UID 0 too. UID 0 receives the TAO; nothing is destroyed. See
+`scoring.md` for the long version.
 
 Code: `connito/validator/prompt_blend.py:blend_prompt_weights`,
 `connito/shared/chain.py:reserve_subnet_owner_share`.
@@ -23,11 +22,11 @@ and evaluate no miner checkpoint, so every miner has a null `val_loss`,
 `delta_loss`, `score_latest` and `score_avg`, and no `eval_status_label`. No
 round is finalized, so no score rows are written, not even a 0.
 
-What still applies:
+What does apply:
 
-- **Weights are prompt-based.** Each validator gives 25 % to UID 0 (the
-  subnet owner) and splits 75 % in proportion to the prompt weights that the
-  prompt validator publishes.
+- **Weights are prompt-based.** 25 % goes to UID 0 (the subnet owner); at
+  `prompt_blend_share` 1.0 (as on UID 0), 75 % follows the prompt weights. See
+  `scoring.md`.
 - **The baseline stays at the last published one.** No new round winner is
   published, so Distribute finds nothing newer to download.
 - **The dashboard's loss views are gone.** The leaderboards list a roster
@@ -97,11 +96,10 @@ Code: `connito/miner/model_io.py:commit_worker`,
 
 ## Why is validator RT / Yuma / Rizzo / Owner showing different weights?
 
-Every validator splits its 75 % miner share by the same published prompt
-weights, so their submissions are close. They differ when one validator
-could not use the prompt weights that cycle (its 75 % went to UID 0), when
-it submitted stale-weights fallback weights, and because each validator
-drops its own UID.
+Validators differ when one blends at a `prompt_blend_share` below 1.0 or not
+at all (that part goes to UID 0), when one could not use the prompt weights
+that cycle, when one submitted stale-weights fallback weights, and because
+each validator drops its own UID. See `scoring.md`.
 
 **Yuma consensus** is the chain's *stake-weighted aggregation* of every
 validator's submission. It will not match any single validator exactly —
@@ -146,18 +144,20 @@ chain_weight_stake_weighted(uid) = sum over v of stake(v) * w_v(uid)
 ```
 
 where `v` ranges over all weight-setting validators. The dashboard then
-normalizes across miners. Each `w_v` is 25 % to UID 0 plus 75 % split by the
-prompt weights; see `scoring.md`.
+normalizes across miners. Each `w_v` is 25 % to UID 0 plus, at
+`prompt_blend_share` 1.0 (as on UID 0), 75 % by the prompt weights; see
+`scoring.md`.
 
 Code: `connito/shared/chain.py:submit_weights`,
 `connito/validator/chain_submitter.py:ChainSubmitter._submit_weight_one`.
 
 ## Why do newly registered miners sometimes get rewards without a HF repo?
 
-Chain weights do not depend on your HF repo. Each validator splits its 75 %
-miner share by the prompt weights that the prompt validator publishes, keyed
-by hotkey. A hotkey in those weights that is registered on the metagraph gets
-weight at its UID; nothing about its training submission is checked.
+Chain weights do not depend on your HF repo. At `prompt_blend_share` 1.0 (as
+on UID 0), a validator's 75 % miner share follows the prompt weights, keyed by
+hotkey; see `scoring.md`. A hotkey in those weights that is registered on the
+metagraph gets weight at its UID; nothing about its training submission is
+checked.
 
 Code: `connito/validator/prompt_blend.py:_prompt_uid_weights`.
 
@@ -165,9 +165,8 @@ Code: `connito/validator/prompt_blend.py:_prompt_uid_weights`.
 
 Validators do not evaluate miner checkpoints, so they set no
 `eval_status_label` for any miner. A missing status needs no action. Chain
-weights come from the prompt weights: 25 % to UID 0 (the subnet owner) and
-75 % in proportion to the prompt validator's published weights. See
-`scoring.md`.
+weights: 25 % to UID 0 (the subnet owner) and, at `prompt_blend_share` 1.0 (as
+on UID 0), 75 % by the prompt weights. See `scoring.md`.
 
 Code: `connito/validator/run.py` (the `background_worker_enabled` checks).
 
@@ -219,10 +218,11 @@ Code: `connito/shared/checkpoint_helper.py:verify_residual_shard`,
 
 ## How long does it take a new miner to earn rewards?
 
-There is no score history to build up. Each validator splits its 75 % miner
-share by the prompt weights that the prompt validator publishes, so a miner
+There is no score history to build up. At `prompt_blend_share` 1.0 (as on UID
+0), a validator's 75 % miner share follows the prompt weights, so a miner
 earns from the first cycle in which its registered hotkey has prompt weight
-and the published weights are at most 2 prompt cycles old.
+(see `scoring.md`). For how a prompt task is scored, see
+`earnings-forecast.md`.
 
 Code: `connito/validator/prompt_blend.py:_prompt_uid_weights`.
 

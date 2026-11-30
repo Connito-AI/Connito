@@ -124,11 +124,11 @@ The signing message is the model hash; the signing key is the miner's
 hotkey.
 
 **Validator:** 5 blocks before this phase it submits chain weights: 25 % to
-UID 0 (the subnet owner) and 75 % split by the prompt validator's published
-prompt weights (or stale-weights fallback weights if its weights are too
-old). It finalizes no round and scores no miner. At the phase start it
-commits a fresh `ValidatorChainCommit` heartbeat with a new miner seed and
-prunes old submissions.
+UID 0 (the subnet owner) and, at `prompt_blend_share` 1.0 (as on UID 0), 75 %
+by the prompt weights; see `scoring.md` (or stale-weights fallback weights if
+its weights are too old). It finalizes no round and scores no miner. At the
+phase start it commits a fresh `ValidatorChainCommit` heartbeat with a new
+miner seed and prunes old submissions.
 
 Code: `connito/miner/model_io.py:_commit_signed_model_hash`,
 `connito/validator/run.py` (the MinerCommit1 block of the main loop),

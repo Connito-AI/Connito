@@ -12,7 +12,7 @@ relevant section.
 | `the base model is split over devices` at startup | Model spread over several GPUs | [Split over GPUs](#loader-refuses-a-model-split-over-several-gpus) |
 | fla warns "Triton is not supported on current platform" | Python without `Python.h` | [fla Triton warning](#fla-warns-that-triton-is-not-supported) |
 | Validator logs `Quit training` and exits after cycle-api errors; miner stalls on phase waits | cycle-api unreachable | [cycle-api unreachable](#cycle-api-unreachable-the-validator-exits-the-miner-waits) |
-| Validator dashboards show different `chain_weight_stake_weighted` per validator | One validator had no usable prompt weights, or used fallback weights | [Validators show different weights](#validators-show-different-chain_weight_stake_weighted) |
+| Validator dashboards show different `chain_weight_stake_weighted` per validator | Lower `prompt_blend_share` or no blend, no usable prompt weights, or fallback weights | [Validators show different weights](#validators-show-different-chain_weight_stake_weighted) |
 
 ---
 
@@ -126,17 +126,19 @@ Code: `connito/shared/modeling/residual.py:freeze_all_but_residual`,
 **Symptom:** "Validator RT" panel shows you at 5 %, "Yuma" shows 2 %, "Rizzo"
 shows 0 %, owner panel shows 1 %.
 
-**Cause:** every validator gives 25 % to UID 0 (the subnet owner) and splits
-75 % by the same published prompt weights, so their weights are close. They
-differ when:
+**Cause:** every validator gives 25 % to UID 0 (the subnet owner); the rest
+depends on how it blends the prompt weights (see `scoring.md`). They differ
+when:
 
-1. **A validator had no usable prompt weights that cycle** (unreachable, more
-   than 2 prompt cycles old, wrong publisher or rules hash). Its 75 % went to
-   UID 0; its log reads `prompt blend: prompt part to uid 0`.
-2. **A validator submitted stale-weights fallback weights** (it had not set
+1. **A validator blends at a `prompt_blend_share` below 1.0, or not at all.**
+   That part goes to UID 0.
+2. **A validator had no usable prompt weights that cycle** (unreachable, more
+   than 2 prompt cycles old, wrong publisher or rules hash). Its prompt part
+   went to UID 0; its log reads `prompt blend: prompt part to uid 0`.
+3. **A validator submitted stale-weights fallback weights** (it had not set
    weights for `cycle_length` blocks). These copy peer consensus and do not
    use the prompt weights.
-3. **Each validator drops its own UID** from the prompt weights.
+4. **Each validator drops its own UID** from the prompt weights.
 
 **Yuma consensus is the *aggregated* row:** the chain's stake-weighted
 consensus across all validators' submitted weights. It doesn't match any

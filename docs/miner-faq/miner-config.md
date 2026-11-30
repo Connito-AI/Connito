@@ -45,7 +45,7 @@ task:
 Code: `connito/shared/config.py:TaskCfg`, `connito/shared/config.py:ResidualCfg`,
 `connito/shared/task_sync.py:sync_active_task`.
 
-## HuggingFace (must be writable; validators pull from here)
+## HuggingFace (must be writable)
 
 ```yaml
 hf:
@@ -60,9 +60,7 @@ Environment requirement:
 export HF_TOKEN="hf_..."                  # must have WRITE access to checkpoint_repo
 ```
 
-- The HF repo must be **public** (or accessible to every validator's HF
-  token — in practice that means public). Validators only have read access
-  with the stock `HF_TOKEN`.
+- The MinerCommit2 upload needs `HF_TOKEN` with write access to the repo.
 - `checkpoint_repo` is capped at **32 characters**
   (`CHAIN_COMMIT_MAX_HF_REPO_ID_CHARS`) because the full repo string has to
   fit in the 128-byte chain commit alongside other fields. A longer repo id

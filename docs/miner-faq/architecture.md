@@ -63,8 +63,8 @@ Code: `connito/miner/train.py:train_worker`,
    coordinates, because no new round winner is published. The baseline
    miners start from stays at the last published one.
 3. **5 blocks before the next MinerCommit1** — submit chain weights: 25 % to
-   UID 0 (the subnet owner) and 75 % split by the prompt weights that the
-   prompt validator publishes. See `scoring.md`.
+   UID 0 (the subnet owner) and, at `prompt_blend_share` 1.0 (as on UID 0),
+   75 % by the prompt weights. See `scoring.md`.
 
 Code: `connito/validator/run.py` (the single-loop main function),
 `connito/validator/prompt_blend.py:blend_prompt_weights`,
