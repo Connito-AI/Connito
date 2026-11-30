@@ -10,7 +10,8 @@ Validators do not evaluate miners' trained residual shards for loss. Every
 cycle, each validator submits chain weights, built from the **prompt
 weights**: the per-hotkey weights that the prompt validator publishes to the
 gateway's prompt archive from its scoring of the prompt tasks (for one such
-task, see `earnings-forecast.md`).
+task, see `earnings-forecast.md`). The model a miner commits is what the
+prompt evaluation downloads and scores.
 
 The validator's on-chain vector is:
 
@@ -116,8 +117,7 @@ hash with no HF coordinates.
 At Distribute, a miner reads the validators' commits, keeps the model hash
 with the most validator stake behind it, and skips any commit without HF
 coordinates. It finds nothing newer to download and carries on from what it
-has: the last published baseline, or its own later checkpoint. The baseline
-does not affect your reward.
+has: the last published baseline, or its own later checkpoint.
 
 Code: `connito/shared/checkpoints.py:ChainCheckpoints.filter_checkpoints`
 (the stake-weighted majority hash),

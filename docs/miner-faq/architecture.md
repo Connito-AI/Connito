@@ -55,9 +55,9 @@ Code: `connito/miner/train.py:train_worker`,
 
 **Validator** (one GPU, archive subtensor):
 
-1. **Submission, Validate, Merge** — no miner shard is downloaded or scored.
-   Validators do not run the loss evaluation
-   (`evaluation.background_worker_enabled: false`), so there is no
+1. **Submission, Validate, Merge** — validators download and score no miner
+   shard; the prompt evaluation does that. Validators do not run the loss
+   evaluation (`evaluation.background_worker_enabled: false`), so there is no
    `val_loss`, score or eval status.
 2. **ValidatorCommit1 / ValidatorCommit2** — commit a hash with no HF
    coordinates, because no new round winner is published. The baseline

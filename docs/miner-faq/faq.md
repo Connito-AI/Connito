@@ -153,11 +153,11 @@ Code: `connito/shared/chain.py:submit_weights`,
 
 ## Why do newly registered miners sometimes get rewards without a HF repo?
 
-Chain weights do not depend on your HF repo. At `prompt_blend_share` 1.0 (as
+Validators check nothing about your HF repo. At `prompt_blend_share` 1.0 (as
 on UID 0), a validator's 75 % miner share follows the prompt weights, keyed by
 hotkey; see `scoring.md`. A hotkey in those weights that is registered on the
-metagraph gets weight at its UID; nothing about its training submission is
-checked.
+metagraph gets weight at its UID. The model a miner commits is what the prompt
+evaluation downloads and scores.
 
 Code: `connito/validator/prompt_blend.py:_prompt_uid_weights`.
 
