@@ -125,8 +125,8 @@ hotkey.
 
 **Validator:** 5 blocks before this phase it submits chain weights: 25 % to
 UID 0 (the subnet owner) and, at `prompt_blend_share` 1.0 (as on UID 0), 75 %
-by the prompt weights; see `scoring.md` (or stale-weights fallback weights if
-its weights are too old). It finalizes no round and scores no miner. At the
+by the prompt weights (or stale-weights fallback weights if its weights are
+too old); see `scoring.md`. It finalizes no round and scores no miner. At the
 phase start it commits a fresh `ValidatorChainCommit` heartbeat with a new
 miner seed and prunes old submissions.
 
