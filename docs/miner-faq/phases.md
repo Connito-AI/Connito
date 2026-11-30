@@ -144,7 +144,9 @@ Code: `connito/miner/model_io.py:_commit_signed_model_hash`,
 3. Commit `MinerChainCommit(model_hash, global_ver, expert_group,
    hf_repo_id, hf_revision)` to chain.
 
-If the HF upload fails, the chain commit goes out **without** HF coords.
+If the HF upload fails, the chain commit goes out **without** HF coords, and
+the prompt evaluation has nothing to download, so your model isn't scored that
+cycle.
 
 **Validator:** still idle. Blocked in `wait_till(PhaseNames.submission)`.
 

@@ -158,6 +158,9 @@ you committed on chain in MinerCommit2. Your committed HF repo must be
 downloadable at the cycle's cutoff; if it isn't, your model isn't scored that
 cycle.
 
+Code: `connito/miner/model_io.py:_upload_checkpoint_to_hf_safe`,
+`connito/miner/model_io.py:_commit_model_hash`.
+
 ## What does each `eval_status_label` mean and how do I fix it?
 
 Validators do not evaluate miner checkpoints, so they set no

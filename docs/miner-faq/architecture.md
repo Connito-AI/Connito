@@ -175,8 +175,8 @@ destination, and training settings such as the learning rate,
 
 Miners do **not** control: the task, its K / A / τ and its `group_id` (served by
 the owner API), the base model, the cycle phase boundaries (chain-driven), or
-the chain weights, which come from the prompt weights the prompt validator
-publishes (see `scoring.md`).
+how prompt weights become chain weights (the 25 % owner share and each
+validator's `prompt_blend_share`; see `scoring.md`).
 
 Code: `connito/shared/task_sync.py:sync_active_task`,
 `connito/validator/prompt_blend.py:blend_prompt_weights`.
