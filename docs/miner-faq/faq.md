@@ -151,15 +151,12 @@ normalizes across miners. Each `w_v` is 25 % to UID 0 plus, at
 Code: `connito/shared/chain.py:submit_weights`,
 `connito/validator/chain_submitter.py:ChainSubmitter._submit_weight_one`.
 
-## Why do newly registered miners sometimes get rewards without a HF repo?
+## Does my HF repo need to be downloadable?
 
-Validators check nothing about your HF repo. At `prompt_blend_share` 1.0 (as
-on UID 0), a validator's 75 % miner share follows the prompt weights, keyed by
-hotkey; see `scoring.md`. A hotkey in those weights that is registered on the
-metagraph gets weight at its UID. The model a miner commits is what the prompt
-evaluation downloads and scores.
-
-Code: `connito/validator/prompt_blend.py:_prompt_uid_weights`.
+Yes. The prompt evaluation downloads the model from the HF repo and revision
+you committed on chain in MinerCommit2. Your committed HF repo must be
+downloadable at the cycle's cutoff; if it isn't, your model isn't scored that
+cycle.
 
 ## What does each `eval_status_label` mean and how do I fix it?
 

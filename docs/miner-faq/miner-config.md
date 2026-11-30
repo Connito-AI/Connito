@@ -61,6 +61,8 @@ export HF_TOKEN="hf_..."                  # must have WRITE access to checkpoint
 ```
 
 - The MinerCommit2 upload needs `HF_TOKEN` with write access to the repo.
+- The repo and committed revision must be downloadable by the prompt
+  evaluation at the cycle's cutoff, or your model isn't scored that cycle.
 - `checkpoint_repo` is capped at **32 characters**
   (`CHAIN_COMMIT_MAX_HF_REPO_ID_CHARS`) because the full repo string has to
   fit in the 128-byte chain commit alongside other fields. A longer repo id
