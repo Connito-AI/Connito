@@ -2,8 +2,7 @@
 
 The miner config lives in a YAML file passed via `--path` to
 `python -m connito.miner.model_io` (and `connito.miner.train`). The settings
-below are the ones that actually affect whether your miner gets evaluated
-and rewarded. Everything else is either a derived path or a locked field
+below are the ones that actually affect your miner. Everything else is either a derived path or a locked field
 that you should not touch — `check_and_prompt_locked` resets a locked field
 to the release default on the next startup anyway.
 
@@ -41,17 +40,10 @@ task:
   its datasets, and its residual settings: K experts per MoE block, gate
   threshold A and temperature τ (`residual: {k: 1, threshold: 0.8,
   temperature: 0.05}`).
-- **A miner committing under a different group is never evaluated.** The
-  validator filters its roster by `expert_group == config.task.exp.group_id`,
-  so a stale group means no evaluation and no rewards — not a partial score.
-  A miner that follows the API switches tasks together with the validators.
-- Changing tasks **does not** reset your aggregator history if the hotkey
-  stays the same, but your accumulated scores age out of the rolling window
-  within a few rounds because the loss scale on a new dataset differs.
+- A miner that follows the API switches tasks together with the validators.
 
 Code: `connito/shared/config.py:TaskCfg`, `connito/shared/config.py:ResidualCfg`,
-`connito/shared/task_sync.py:sync_active_task`,
-`connito/shared/cycle.py:get_miners_from_commit`.
+`connito/shared/task_sync.py:sync_active_task`.
 
 ## HuggingFace (must be writable; validators pull from here)
 
@@ -92,8 +84,7 @@ exactly the task's residual experts and routers:
 At K = 1 that is 160 tensors, about 252 MB. The stock miner writes it with
 `save_residual_shard` and uploads only that file.
 
-**Validators refuse anything else** with eval status 14,
-`bad_residual_shard`:
+**The residual check refuses anything else:**
 
 1. **A `.pt` file** — a `.pt` is a Python pickle and is never loaded.
 2. **Any other key, shape or dtype** — extra tensors (base weights, old
@@ -104,8 +95,8 @@ At K = 1 that is 160 tensors, about 252 MB. The stock miner writes it with
 4. **An untrained expert** — `down_proj` all zero, or gate and up both all
    zero. A residual saved before the first optimizer step is refused.
 
-The same check runs on the miner side: a miner never starts training from a
-local checkpoint or downloaded winner that fails it.
+The miner runs this check on its local checkpoints and downloaded baselines,
+and never starts training from one that fails it.
 
 Code: `connito/shared/checkpoint_helper.py:save_residual_shard`,
 `connito/shared/checkpoint_helper.py:verify_residual_shard`,
@@ -230,17 +221,13 @@ Code: `connito/shared/config.py:CycleCfg`.
    orders by `global_ver` then by `inner_opt`, so a stale checkpoint with a
    higher `global_ver` than your current training run will be committed
    instead of the freshly trained one. A checkpoint from another task (a
-   different K) is refused by validators as `bad_residual_shard`. Solution:
+   different K) fails the residual check. Solution:
    clear the local checkpoint dir between runs if you reset training.
-3. **HF private repo.** If `hf.checkpoint_repo` is private, validators cannot
-   download your shard, and you are never scored. If the repo or revision is
-   gone for good, you get rank score 0 for the round (`repo_unavailable`).
-   Make the repo public.
-4. **Run name reuse.** `run_name` is part of the local checkpoint path. If
+3. **Run name reuse.** `run_name` is part of the local checkpoint path. If
    you rename the run between cycles, miner restart will not find the
    previous checkpoint and will start from the published winner or a fresh
    residual instead of your own work.
-5. **A Python without headers.** If `Python.h` is missing, the fla Triton
+4. **A Python without headers.** If `Python.h` is missing, the fla Triton
    kernels cannot build and training silently falls back to a slower path.
    See "Software environment".
 
@@ -258,39 +245,24 @@ Miners expose a Prometheus endpoint at port `8100 + rank` (so rank 0 → port
 `miner_learning_rate`, `miner_local_step_rate`, `miner_tokens_per_sec`,
 `miner_perplexity` and `miner_param_sum` (the sum of the residual
 parameters, which moves while training works). Use these to confirm training
-is actually progressing before debugging score issues.
+is actually progressing.
 
 Code: `connito/shared/telemetry.py` (the `MINER_*` gauges),
 `connito/shared/metrics.py:MetricLogger`.
 
 ## Vary your training data every round
 
-**The stock miner trains on the same data every round, and that trips the c4
-cutoff.** It builds its training loader with no seed, so the stream starts at
-the same rows in the same order every time. It rebuilds the loader at every
-`setup_training`, including the restart from each round's published winner,
-so each round replays the same data. And every one-GPU miner reads the same
+**The stock miner trains on the same data every round.** It builds its
+training loader with no seed, so the stream starts at the same rows in the
+same order every time. It rebuilds the loader at every `setup_training`,
+including the restart from each round's published winner, so each round
+replays the same data. And every one-GPU miner reads the same
 slice of it (rank 0 of the task's 10 data shards), so every miner on the stock
-code sees identical batches.
-
-**What that does, measured** (two miners, both starting from round 1's
-published winner, scored on the same eval set, under the scoring of that run:
-task gain plus the c4 cutoff, before the gate-usage penalties):
-
-| training data | task loss vs start | c4 loss vs base | result |
-|---|---|---|---|
-| stock (same stream again) | worse | +0.064 / +0.066 | both stopped by the c4 cutoff (status 15), nothing published |
-| each source shuffled per (hotkey, round) | −0.0014 / −0.0047 | −0.024 / −0.025 | cutoff passed, winner published |
-
-In a full two-round rehearsal on the stock code, round 2 went the same way:
-c4 loss +0.061 / +0.059, both miners stopped (status 15, `replay_loss_increase`),
-nothing published.
-
-The cutoff is what varied data protects you from. Under the current score,
-passing it is necessary; how far above 0 you then score depends on your task
-gain and on where your gate fires compared with the base's (see `scoring.md`,
-"Gate usage and the base's raw score"). With repeated data, 13–28% of
-micro-batches were also skipped as non-finite; the shuffled run skipped none.
+code sees identical batches. Measured from the same starting shard, the
+same stream again made the task loss worse and raised c4 loss by +0.064 /
++0.066 over the base, and 13–28% of micro-batches were skipped as
+non-finite; shuffling each source per (hotkey, round) lowered both losses and
+skipped none.
 
 **What to do.** Give each round, and each hotkey, its own data order. The
 measured fix shuffles every streaming source with a seed derived from the
@@ -300,22 +272,15 @@ identifier works, such as the Train phase's `phase_start_block`. The place
 to do it is where each source is loaded:
 `connito/shared/dataloader.py:DefaultStreamingTorchDataset.get_tokenised_dataset`,
 before `interleave_datasets`. You can also use other data from the task's
-domain; validators only score the result.
+domain.
 
 **Do not pass `seed=` to `get_dataloader` for training.** A seed switches the
 loader to the validators' eval path (seeded shard-pick plus a fractional
 subsample). In the same experiment that left about 223 training sequences,
 and the miners ran out of data within about 20 minutes.
 
-**Two reference miners score 0 together.** Two miners running the stock code
-from the same published winner read identical batches. If they also run the
-same number of steps, they produce the same shard and exactly equal scores,
-and `finalize_round_scores` gives an exact tie 0 for both, as a duplicate
-submission.
-
 Code: `connito/miner/train.py:setup_training`,
-`connito/shared/dataloader.py:get_dataloader`,
-`connito/validator/evaluator.py:finalize_round_scores`.
+`connito/shared/dataloader.py:get_dataloader`.
 
 ## Software environment
 
