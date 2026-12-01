@@ -145,6 +145,14 @@ def cycle_api(monkeypatch):
     return state
 
 
+@pytest.fixture(autouse=True)
+def no_accepted_payload(monkeypatch):
+    monkeypatch.setattr(prompt_blend, "_last_fetched", None)
+
+
+REDIRECTED = {3: 0.8, 0: 0.2}  # {3: 1.0} with the default 0.2 prompt part on uid 0
+
+
 @pytest.fixture
 def log(monkeypatch):
     recorder = _Log()
@@ -205,8 +213,8 @@ def test_the_test_route_is_signed_as_sent_and_skips_freshness(served, log, cycle
 def test_a_404_on_the_test_route_refuses(served, log):
     served(_Response(404, [b'{"detail": "no_published_cycle"}']))
     assert _blend(_config("dry_run", prompt_blend_test_route=True), {3: 1.0}) == {3: 1.0}
-    assert log.records == [("warning", prompt_blend.TRAINING_ONLY,
-                            {"mode": "dry_run", "reason": "nothing published yet (404)"})]
+    assert log.records == [("warning", prompt_blend.DRY_RUN,
+                            {"path": "redirected", "reason": "nothing published yet (404)"})]
 
 
 def test_dry_run_logs_the_blend_and_submits_training_only(served, log):
@@ -214,7 +222,7 @@ def test_dry_run_logs_the_blend_and_submits_training_only(served, log):
     train = {3: 1.0}
     assert _blend(_config("dry_run"), train) == train
     [(level, event, fields)] = log.records
-    assert level == "info" and "dry run" in event
+    assert level == "info" and event == prompt_blend.DRY_RUN and fields["path"] == "fresh"
     assert fields["blended"] == {3: 0.8, 6: 0.2}
     assert fields["with_owner_share"] == {3: 0.6, 0: 0.25, 6: 0.15}
     assert fields["prompt_hotkeys"] == {6: "hk6"}
@@ -288,18 +296,17 @@ _REFUSALS = {
 
 
 @pytest.mark.parametrize("answer", list(_REFUSALS.values()), ids=list(_REFUSALS))
-def test_each_guard_falls_back_to_training_only(served, log, answer):
+def test_each_guard_gives_the_prompt_part_to_uid_0(served, log, answer):
     served(answer)
-    train = {3: 1.0}
-    assert _blend(_config("on"), train) == train
+    assert _blend(_config("on"), {3: 1.0}) == pytest.approx(REDIRECTED)
     [(level, event, fields)] = log.records
-    assert level == "warning" and event == prompt_blend.TRAINING_ONLY and fields["reason"]
+    assert (level, event, fields["path"]) == ("warning", prompt_blend.REDIRECTED, "redirected") and fields["reason"]
 
 
 def test_cycle_api_unreachable_falls_back(served, log, cycle_api):
     served(_payload())
     cycle_api["value"] = None
-    assert _blend(_config("on"), {3: 1.0}) == {3: 1.0}
+    assert _blend(_config("on"), {3: 1.0}) == pytest.approx(REDIRECTED)
     assert log.records[0][2]["reason"] == "cycle-api unreachable"
 
 
@@ -307,7 +314,7 @@ def test_cycle_api_unreachable_falls_back(served, log, cycle_api):
 def test_a_whitelist_outage_refuses(served, log, cycle_api, whitelist):
     served(_payload())
     cycle_api["whitelist"] = whitelist
-    assert _blend(_config("on"), {3: 1.0}) == {3: 1.0}
+    assert _blend(_config("on"), {3: 1.0}) == pytest.approx(REDIRECTED)
     assert log.records[0][2]["reason"] == "validator whitelist unavailable"
 
 
@@ -316,6 +323,78 @@ def test_cycle_api_is_asked_once_quickly_and_strictly(served, log, cycle_api):
     _blend(_config("on"), {3: 1.0})
     one_short_attempt = {"timeout": prompt_blend.CYCLE_API_TIMEOUT_S, "retries": 0}
     assert cycle_api["calls"] == [("get_phase", one_short_attempt), ("get_validator_whitelist", one_short_attempt)]
+
+
+@pytest.mark.parametrize("share", [0.0, 0.2, 0.4, 0.7, 1.0])
+def test_the_owner_keeps_a_quarter_and_the_split_is_exact_at_any_share(served, log, share):
+    served(_payload())
+    assert _final(_config("on", prompt_blend_share=share), {3: 1.0}) == pytest.approx(
+        {3: 0.75 * (1 - share), 6: 0.75 * share, 0: 0.25})
+    served(requests.ConnectionError("refused"))
+    prompt_blend._last_fetched = None
+    assert _final(_config("on", prompt_blend_share=share), {3: 1.0}) == pytest.approx(
+        {3: 0.75 * (1 - share), 0: 0.25 + 0.75 * share})
+
+
+def test_no_training_weight_sends_the_training_part_to_uid_0(served, log):
+    served(_payload())
+    assert _final(_config("on"), {3: float("nan")}) == pytest.approx({0: 0.85, 6: 0.15})
+    served(requests.ConnectionError("refused"))
+    prompt_blend._last_fetched = None
+    assert _blend(_config("on"), {}) == pytest.approx({0: 1.0})
+
+
+@pytest.mark.parametrize("mode", ["on", "dry_run"])
+def test_a_failed_fetch_reuses_the_last_fetched_payload(served, log, mode):
+    served(_payload())
+    first = _blend(_config(mode), {3: 1.0})
+    served(requests.ConnectionError("refused"))
+    assert _blend(_config(mode), {3: 1.0}) == first
+    fresh, reused = log.records
+    assert fresh[2]["path"] == "fresh" and "fetch_error" not in fresh[2]
+    assert reused[0] == "info" and reused[2]["path"] == "reused"
+    assert reused[2]["fetch_error"] == "fetch failed: ConnectionError"
+    assert {k: v for k, v in reused[2].items() if k not in ("path", "fetch_error")} == {
+        k: v for k, v in fresh[2].items() if k != "path"}
+
+
+def test_a_reused_payload_expires_with_the_freshness_window(served, log, cycle_api):
+    served(_payload(cycle_id=CURRENT_PROMPT_CYCLE - 2))
+    _blend(_config("on"), {3: 1.0})
+    served(requests.ConnectionError("refused"))
+    cycle_api["value"] = {"cycle_index": CYCLE_INDEX + prompt_blend.TRAINING_CYCLES_PER_PROMPT_CYCLE}
+    assert _blend(_config("on"), {3: 1.0}) == pytest.approx(REDIRECTED)
+    level, event, fields = log.records[-1]
+    assert (level, event, fields["path"]) == ("warning", prompt_blend.REDIRECTED, "redirected")
+    assert "too far" in fields["reason"] and "reused after: fetch failed: ConnectionError" in fields["reason"]
+
+
+@pytest.mark.parametrize("answer", [_payload(rules_sha256="b" * 64), _payload(validator_hotkey="someone-else"),
+                                    _payload(cycle_id=CURRENT_PROMPT_CYCLE - 3)],
+                         ids=["rules not allowed", "another validator", "stale"])
+def test_a_refused_payload_is_not_covered_by_an_older_one(served, log, answer):
+    served(_payload())
+    _blend(_config("on"), {3: 1.0})
+    served(answer)
+    assert _blend(_config("on"), {3: 1.0}) == pytest.approx(REDIRECTED)
+    served(requests.ConnectionError("refused"))  # the refused payload stands in, not the older one, and is refused
+    assert _blend(_config("on"), {3: 1.0}) == pytest.approx(REDIRECTED)
+    assert [r[2]["path"] for r in log.records] == ["fresh", "redirected", "redirected"]
+
+
+@pytest.mark.parametrize("answer", [b"not json", _payload(weights={})], ids=["malformed", "total 0"])
+def test_only_a_fetch_that_gets_nothing_back_reuses(served, log, answer):
+    served(_payload())
+    _blend(_config("on"), {3: 1.0})
+    served(answer)
+    assert _blend(_config("on"), {3: 1.0}) == pytest.approx(REDIRECTED)
+
+
+def test_the_test_route_never_reuses(served, log):
+    served(_payload(cycle_id=1_000_000_005))
+    _blend(_config("on", prompt_blend_test_route=True), {3: 1.0})
+    served(requests.ConnectionError("refused"))
+    assert _blend(_config("on", prompt_blend_test_route=True), {3: 1.0}) == pytest.approx(REDIRECTED)
 
 
 class _Trickle(http.server.BaseHTTPRequestHandler):
@@ -390,7 +469,7 @@ def test_the_deploy_allow_list_holds_three_sha256_hashes():
 def test_an_empty_allow_list_or_hotkey_refuses_without_a_fetch(served, log, unset):
     fetched = served(_payload())
     config = _config("on", **{unset: [] if unset.endswith("sha256") else ""})
-    assert _blend(config, {3: 1.0}) == {3: 1.0}
+    assert _blend(config, {3: 1.0}) == pytest.approx(REDIRECTED)
     assert fetched == [] and log.records[0][0] == "warning"
 
 
@@ -400,7 +479,7 @@ def test_the_metagraph_read_failing_falls_back(served, log, monkeypatch):
     async def broken(**kwargs):
         raise ConnectionError("ws closed")
 
-    assert _ablend(_config("on"), {3: 1.0}, SimpleNamespace(metagraph=broken)) == {3: 1.0}
+    assert _ablend(_config("on"), {3: 1.0}, SimpleNamespace(metagraph=broken)) == pytest.approx(REDIRECTED)
     assert fetched == [] and log.records[0][0] == "warning"
 
 
@@ -426,7 +505,7 @@ def test_a_late_blend_is_discarded_without_false_logs(chain, served, log, monkey
         return result, time.monotonic() - started
 
     result, waited = asyncio.run(timed())  # asyncio.run itself waits for the abandoned thread
-    assert result == train and waited < hang_s + 0.5
+    assert result == (train if mode == "dry_run" else pytest.approx(REDIRECTED)) and waited < hang_s + 0.5
     assert [r[0] for r in log.records] == order  # never an info line with a blended vector
     warning = next(r for r in log.records if r[0] == "warning")
     assert warning[2]["reason"] == "past the 0.1 s deadline"
@@ -445,7 +524,7 @@ def test_one_window_covers_the_metagraph_read_and_the_blend(served, log, monkeyp
         return _Response(200, [json.dumps(_payload()).encode()])
 
     monkeypatch.setattr(requests, "get", slow_get)
-    assert _ablend(_config("on"), {3: 1.0}, SimpleNamespace(metagraph=slow_metagraph)) == {3: 1.0}
+    assert _ablend(_config("on"), {3: 1.0}, SimpleNamespace(metagraph=slow_metagraph)) == pytest.approx(REDIRECTED)
     assert "info" not in [r[0] for r in log.records]
 
 
