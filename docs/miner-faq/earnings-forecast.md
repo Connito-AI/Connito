@@ -97,12 +97,14 @@ and would take ranks 2 and 3, both get rank 2, which is 8 points (a score of
 all get rank 1 and the full 9 points. This tie rule applies from prompt
 cycle 1409; cycles 1406 to 1408 gave ties the average of the ranks they span.
 From prompt cycle 1413, equal errors are first ordered by path norm, lowest
-first, and only path norms within 1% of each other share a rank.
+first; models share a rank only when their path norms are within 1% of the
+lowest norm in their group (a 1% band).
 
 **Identical models** (the same model hash) share one place. From prompt
 cycle 1413, so do near-copies, models within 1% of an earlier model. A copy of
-another miner's model gets the same rank and score as that model and does
-not take an extra place, so it does not push other models down.
+another miner's model gets the same rank and score as that model when its
+own answer has a valid FORECAST line, and does not take an extra place, so it
+does not push other models down.
 
 The cycle score for the task is the average of your prompt scores over all
 the cycle's earnings forecast prompts.
@@ -147,29 +149,28 @@ being closer than most other models, prompt after prompt.
 From prompt cycle 1413, the `earnings_forecast` ranking treats near-copies of
 a model like copies, and breaks equal errors by the model's weights.
 
-**What counts as a near-copy.** The validator fingerprints each downloaded
-expert shard part by part: every 256th entry of the `gate_proj`, `up_proj`
-and `down_proj` weights, and the whole `residual_router`. A model is a
-near-copy of another when, in every one of those four parts, its fingerprint
-is within 1% of the other's: the relative distance ‖a − b‖ / ‖b‖ is at most
-0.01, with b the other model's fingerprint. Models with the same model hash
-are always copies.
+**What counts as a near-copy.** The validator compares each downloaded
+expert shard's weights with those of earlier models. A model whose weights
+are within 1% of an earlier model's (relative distance ‖a − b‖ / ‖b‖) is a
+near-copy of it. Models with the same model hash are always copies. The exact
+rule is in `connito/prompt_validator/fetch.py:near_copy_groups`.
 
 **The earliest commit keeps the place.** Models are taken in order: the
 training cycle their model hash was first seen in, then the signed commit
 block, then the lowest uid. The first model of a group of near-copies is its
 original, and only the original takes a place in each prompt's ranking. Later
 near-copies take no place of their own, so they don't push other models down,
-and they score 0 in the cycle's reward.
+and they score 0 in the cycle's reward, as copies do, whatever the task.
 
 **How equal errors are broken.** When models have the same error (to 4
 decimals), they are ordered by path norm, lowest first. The path norm is the
 sum, over the shard's experts and each hidden unit j, of
 ‖gate_proj row j‖ × ‖up_proj row j‖ × ‖down_proj column j‖. Path norms
-within 1% share the best rank they span: a norm more than 1.01 × the lowest
-norm of its band starts the next band. For example, three models tie on error
-for rank 2, with path norms 100, 100.5 and 103. The first two share rank 2
-(8 points); the third takes rank 4 (6 points).
+share a rank only when they are within 1% of the lowest norm in their group
+(a 1% band): a norm more than 1.01 × the lowest norm of its band starts the
+next band, and each band shares the best rank it spans. For example, three
+models tie on error for rank 2, with path norms 100, 100.5 and 103. The
+first two share rank 2 (8 points); the third takes rank 4 (6 points).
 
 The code is `connito/prompt_validator/fetch.py:near_copy_groups` and
 `connito/prompt_validator/methods/eps_error.py:_places` in the public
