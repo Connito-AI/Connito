@@ -78,8 +78,9 @@ error:
 error = |forecast − actual EPS % change|
 ```
 
-The actual change is the company's reported result for that quarter. The
-smallest error is rank 1.
+The actual change is the company's EPS change for that quarter as first
+reported (its first filing, not a later restatement). The smallest error is
+rank 1.
 
 Points come from the rank:
 
@@ -98,13 +99,15 @@ all get rank 1 and the full 9 points. This tie rule applies from prompt
 cycle 1409; cycles 1406 to 1408 gave ties the average of the ranks they span.
 From prompt cycle 1413, equal errors are first ordered by path norm, lowest
 first; models share a rank only when their path norms are within 1% of the
-lowest norm in their group (a 1% band).
+lowest norm in their group (a 1% band). From prompt cycle 1415, a tie in the
+cycle score is broken by the size of the model's residual change (its path
+norm): the smaller change ranks first, and changes within 1 % of each other
+count as equal.
 
-**Identical models** (the same model hash) share one place. From prompt
-cycle 1413, so do near-copies, models within 1% of an earlier model. A copy of
-another miner's model gets the same rank and score as that model when its
-own answer has a valid FORECAST line, and does not take an extra place, so it
-does not push other models down.
+Copies take no place. A model with the same hash as an earlier one, or
+within 1 % of an earlier one in every residual part, is a copy of it: it
+takes no rank on any prompt and its cycle reward is 0. The earliest
+first-seen model keeps the place.
 
 The cycle score for the task is the average of your prompt scores over all
 the cycle's earnings forecast prompts.
