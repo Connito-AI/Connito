@@ -507,6 +507,31 @@ def resume_open_round(
     return resumed.round_id
 
 
+def round_for_weight_handoff(config) -> Round | None:
+    """The live round, rebuilt from its journal with only what the loop top's weight handoff reads, or None."""
+    from connito.validator import round_journal as _rj
+
+    phase = get_phase_from_api(config)
+    # Outside Validate through MinerCommit1 the live round's weights were already handed off.
+    if phase is None or phase.phase_name not in _RESUMABLE_PHASES | {PhaseNames.miner_commit_1}:
+        return None
+    sub_range = (get_blocks_from_previous_phase_from_api(config) or {}).get(PhaseNames.submission)
+    journal = sub_range and _rj.load(_rj.journal_path_for(config.ckpt.checkpoint_path, int(sub_range[0])))
+    if not journal or journal.finalized:
+        return None
+    cohort_state = None
+    if config.evaluation.enable_round_group_construction:
+        cohort_state = cohort_state_module.load(
+            Path(config.ckpt.checkpoint_path) / config.evaluation.cohort_state_filename,
+            expected_expert_group=str(config.task.exp.group_id),
+        )
+    logger.info("Handing the frozen round's weights to the loop top", round_id=journal.round_id)
+    return Round(
+        round_id=journal.round_id, seed=journal.seed, validator_miner_assignment={}, background_uids=(),
+        uid_to_hotkey=dict(journal.uid_to_hotkey), base_shard=None, cohort_state=cohort_state,
+    )
+
+
 def _shutdown_background_workers(
     download_worker: "BackgroundDownloadWorker | None",
     eval_worker: "BackgroundEvalWorker | None",
@@ -1061,6 +1086,12 @@ def run(rank: int, world_size: int, config: ValidatorConfig, pkg_version: str = 
             )
         except Exception as e:
             logger.warning("resume: failed — continuing without", error=str(e), exc_info=True)
+    else:
+        # Nothing evaluates the live round, but its weights are still due at the first loop top.
+        try:
+            round_ref.current = round_for_weight_handoff(config)
+        except Exception as e:
+            logger.warning("handoff: failed — continuing without", error=str(e), exc_info=True)
 
     # Resume declined, failed, or never ran (workers disabled): finalize the
     # journal held back above, so the outcome matches the pre-resume behaviour
