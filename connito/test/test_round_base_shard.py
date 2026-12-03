@@ -208,16 +208,56 @@ def test_validators_without_a_winner_commit_one_hash(family_name, tmp_path):
     first, second = (load_file(str(shard)) for shard in shards)
     assert any(not torch.equal(first[k], second[k]) for k in first)
 
-    commits = [run._round_commit({}, shard) for shard in shards]
+    commits = [run._round_commit({}, shard, config) for shard in shards]
     assert commits[0] == commits[1] and commits[0].hf_revision is None
     # A revision without a hash advertises nothing either.
-    assert run._round_commit({"revision": "abc"}, shards[0]) == commits[0]
+    assert run._round_commit({"revision": "abc"}, shards[0], config) == commits[0]
+
+
+def test_with_no_model_loaded_the_no_winner_hash_comes_from_the_shapes_and_is_the_same(family_name, tmp_path,
+                                                                                         monkeypatch):
+    """A validator with no model commits the hash every unadvertising validator with one commits."""
+    config = _validator_config(family_name, tmp_path)
+    shard = run.setup_training(config, torch.device("cpu")).base_shard
+    monkeypatch.setattr(run, "unadvertised_model_hash", lambda path: pytest.fail(f"read {path}"))
+
+    commit = run._round_commit({}, None, config)
+
+    assert commit.hf_revision is None
+    monkeypatch.undo()
+    assert commit == run._round_commit({}, shard, config)
+
+
+def test_a_published_baseline_is_advertised_with_no_model_loaded_too(tmp_path):
+    published = {"revision": "0123456789abcdef", "model_hash": "feed", "round_id": 1, "uid": 2}
+
+    assert run._round_commit(published, None, config=None) == run.RoundCommit("feed", "0123456789abcdef")
+
+
+def test_with_the_background_workers_off_boot_loads_no_model(family_name, tmp_path, monkeypatch):
+    config = _validator_config(family_name, tmp_path)
+    config.evaluation = SimpleNamespace(background_worker_enabled=False)
+    monkeypatch.setattr(run, "get_model_from_checkpoint", lambda **k: pytest.fail("loaded a model"))
+
+    state = run._boot_state(config, torch.device("cpu"))
+
+    assert (state.eval_model, state.base_shard) == (None, None)
+    assert not (tmp_path / "ckpt").exists()
+
+
+def test_with_the_background_workers_on_boot_loads_the_model_and_writes_its_shard(family_name, tmp_path):
+    config = _validator_config(family_name, tmp_path)
+    config.evaluation = SimpleNamespace(background_worker_enabled=True)
+
+    state = run._boot_state(config, torch.device("cpu"))
+
+    assert state.eval_model is not None and state.base_shard.is_file()
 
 
 def test_a_published_baseline_is_advertised_and_taken(tmp_path):
     published = {"revision": "0123456789abcdef", "model_hash": "feed", "round_id": 1, "uid": 2}
 
-    assert run._round_commit(published, tmp_path / "never_read.safetensors") == run.RoundCommit(
+    assert run._round_commit(published, tmp_path / "never_read.safetensors", config=None) == run.RoundCommit(
         "feed", "0123456789abcdef",
     )
     assert published == {}

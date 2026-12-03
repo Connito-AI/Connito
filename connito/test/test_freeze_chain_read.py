@@ -274,6 +274,7 @@ def driver(tmp_path):
         resolve_hf_repo_ids=MagicMock(return_value=(None, "repo")),
         observer_mode_enabled=MagicMock(return_value=True),
         _maybe_switch_task=MagicMock(return_value=False),
+        get_phase_from_api=MagicMock(return_value=None),
         RoundRef=_round_ref,
     )
     with patch.multiple(run_mod, **stubs), \
@@ -379,3 +380,20 @@ def test_unexpected_error_in_the_loop_exits_non_zero(driver):
     with pytest.raises(RuntimeError, match="cycle-api down"):
         driver.run()
     driver.ChainSubmitter.return_value.stop.assert_called_once()
+
+
+@pytest.mark.parametrize("phase, weighted", [
+    (PhaseNames.train, [700]), (PhaseNames.miner_commit_1, [700]), (PhaseNames.submission, []),
+])
+def test_with_loss_eval_off_a_restart_still_weights_the_frozen_round(driver, phase, weighted):
+    from connito.validator import round_journal as rj
+
+    rj.write_atomic(rj.journal_path_for(driver.config.ckpt.checkpoint_path, 700), rj.RoundJournal(round_id=700))
+    driver.get_blocks_from_previous_phase_from_api.return_value = {PhaseNames.submission: [700, 710]}
+    driver.get_phase_from_api.return_value = SimpleNamespace(phase_name=phase)
+    driver.wait_till.side_effect, _ = _script(stop_at=(1, PhaseNames.submission))
+    with pytest.raises(KeyboardInterrupt):
+        driver.run()
+
+    submitted = driver.ChainSubmitter.return_value.async_submit_weight.call_args_list
+    assert [c.args[0].round_id for c in submitted] == weighted

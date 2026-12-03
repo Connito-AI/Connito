@@ -100,8 +100,9 @@ class Round:
     background_uids: tuple[int, ...]
     uid_to_hotkey: dict[int, str]
     # The expert shard the round is scored against: the pretrained backbone
-    # plus this file *is* the base model.
-    base_shard: Path
+    # plus this file *is* the base model. None with no model loaded (the
+    # background workers off): nothing evaluates the round.
+    base_shard: Path | None
     # On-chain Submission phase block range for this round. bg-download uses
     # it to gate `find_submission_for_hotkey` reuse — without this filter, a stale
     # .pt left over from a previous cycle would short-circuit the fresh
@@ -205,7 +206,7 @@ class Round:
         config,
         subtensor,
         metagraph,
-        base_shard: Path,
+        base_shard: Path | None,
         round_id: int | None = None,
         submission_block_range: tuple[int, int] | None = None,
         last_evaluated: dict[int, datetime] | None = None,
@@ -620,7 +621,7 @@ class Round:
             "roster_size": len(self.background_uids),
             "lifecycle_step": int(self.lifecycle_step),
             "seed": str(self.seed),
-            "base_shard": str(self.base_shard),
+            "base_shard": "" if self.base_shard is None else str(self.base_shard),
             "baseline_fallback": self.baseline_fallback,
             "finalized": False,
         }
