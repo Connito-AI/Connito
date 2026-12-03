@@ -25,8 +25,8 @@ The validator's on-chain vector is:
   runs `on` with share 1.0, so its 75 % follows the prompt weights.
 
 Before using the published weights, the validator checks them: they must come
-from the configured prompt validator hotkey, carry an accepted rules hash, and
-be at most 2 prompt cycles old. It maps each hotkey to its UID on the
+from the configured prompt validator hotkey and be at most 2 prompt cycles old.
+Any rules hash is accepted. It maps each hotkey to its UID on the
 metagraph and drops hotkeys that are not registered, validators' UIDs, and its
 own UID. If a fetch gets nothing back, it reuses the last payload it fetched,
 provided that payload still passes every check.
@@ -89,7 +89,7 @@ its weight to UID 0 when:
    `dry_run`): that part of the 75 % goes to UID 0.
 2. **It has no usable prompt weights** — the prompt archive was unreachable
    with no earlier payload to reuse, the payload failed a check (wrong
-   publisher, rules hash not accepted, more than 2 prompt cycles old), or none
+   publisher, more than 2 prompt cycles old), or none
    of its hotkeys is a registered miner. The prompt part goes to UID 0.
 3. **Stale-weights fallback** — the validator did not submit weights in
    `cycle_length` blocks (for example, it was down).

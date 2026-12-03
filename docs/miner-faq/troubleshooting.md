@@ -133,7 +133,7 @@ when:
 1. **A validator blends at a `prompt_blend_share` below 1.0, or not at all.**
    That part goes to UID 0.
 2. **A validator had no usable prompt weights that cycle** (unreachable, more
-   than 2 prompt cycles old, wrong publisher or rules hash). Its prompt part
+   than 2 prompt cycles old, wrong publisher). Its prompt part
    went to UID 0; its log reads `prompt blend: prompt part to uid 0`.
 3. **A validator submitted stale-weights fallback weights** (it had not set
    weights for `cycle_length` blocks). These copy peer consensus and do not
