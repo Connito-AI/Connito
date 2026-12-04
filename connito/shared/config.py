@@ -1216,7 +1216,6 @@ class EvalCfg(BaseConfig):
     prompt_blend: Literal["off", "dry_run", "on"] = "off"
     prompt_blend_share: float = Field(0.2, ge=0, le=1)  # the prompt validator's share of the miner weights
     prompt_blend_url: str = "https://dataless-api.connito.ai"  # prompt-record, the origin with no path
-    prompt_blend_rules_sha256: list[str] = Field(default_factory=list)  # accepted rules hashes; empty refuses all
     prompt_blend_validator_hotkey: str = ""  # the prompt validator that must have published; empty refuses all
     prompt_blend_test_route: bool = False  # read prompt-record's /v1/test copy, for a dry run; no freshness check
 

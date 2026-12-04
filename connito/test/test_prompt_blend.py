@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import http.server
 import json
-import re
 import threading
 import time
 from types import SimpleNamespace
@@ -41,7 +40,6 @@ def _config(mode: str = "on", **eval_overrides):
     evaluation = EvalCfg(**{
         "prompt_blend": mode,
         "prompt_blend_url": "https://prompt-record.test",
-        "prompt_blend_rules_sha256": ["a" * 64],
         "prompt_blend_validator_hotkey": "pv",
         **eval_overrides,
     })
@@ -201,6 +199,12 @@ def test_on_gives_15_60_25_from_a_signed_get(served, log, age):
     assert [r[0] for r in log.records] == ["info"]
 
 
+def test_any_rules_hash_is_accepted_and_a_config_still_listing_hashes_loads(served, log):
+    served(_payload(rules_sha256="b" * 64))
+    config = _config("on", prompt_blend_rules_sha256=["a" * 64])
+    assert _final(config, {3: 1.0}) == pytest.approx({3: 0.60, 6: 0.15, 0: 0.25})
+
+
 def test_the_test_route_is_signed_as_sent_and_skips_freshness(served, log, cycle_api):
     fetched = served(_payload(cycle_id=1_000_000_005))
     assert _final(_config("on", prompt_blend_test_route=True), {3: 1.0}) == pytest.approx({3: 0.60, 6: 0.15, 0: 0.25})
@@ -286,7 +290,6 @@ _REFUSALS = {
     "no total": {k: v for k, v in _payload().items() if k != "total"},
     "older than 2 prompt cycles": _payload(cycle_id=CURRENT_PROMPT_CYCLE - 3),
     "a future cycle": _payload(cycle_id=CURRENT_PROMPT_CYCLE + 1),
-    "rules not allowed": _payload(rules_sha256="b" * 64),
     "another validator": _payload(validator_hotkey="someone-else"),
     "nothing on the metagraph": _payload(weights={"ghost": 1.0}),
     "only validators": _payload(weights={"hk1": 1.0, "hk2": 1.0}),
@@ -369,9 +372,9 @@ def test_a_reused_payload_expires_with_the_freshness_window(served, log, cycle_a
     assert "too far" in fields["reason"] and "reused after: fetch failed: ConnectionError" in fields["reason"]
 
 
-@pytest.mark.parametrize("answer", [_payload(rules_sha256="b" * 64), _payload(validator_hotkey="someone-else"),
+@pytest.mark.parametrize("answer", [_payload(validator_hotkey="someone-else"),
                                     _payload(cycle_id=CURRENT_PROMPT_CYCLE - 3)],
-                         ids=["rules not allowed", "another validator", "stale"])
+                         ids=["another validator", "stale"])
 def test_a_refused_payload_is_not_covered_by_an_older_one(served, log, answer):
     served(_payload())
     _blend(_config("on"), {3: 1.0})
@@ -452,23 +455,9 @@ def test_an_origin_is_accepted(url):
     assert EvalCfg(prompt_blend_url=url).prompt_blend_url == url
 
 
-# The deploy's evaluation.prompt_blend_rules_sha256: an operator setting (its default refuses all), kept here.
-DEPLOY_RULES_SHA256 = [
-    "289db8f2d4066927f119e232df3a68551bc4d66aa974c54aee15f5f21abb6dae",  # the loss-based rules
-    "dfa6ca9484210eee72aa99f84b343376616af3cedb8645b7b5ee6d3da07d1111",
-    "b435ebcc931c4ac41219a4f4d5a733d1817cb4238d6320703e51589666312a07",
-]
-
-
-def test_the_deploy_allow_list_holds_three_sha256_hashes():
-    allowed = EvalCfg(prompt_blend_rules_sha256=DEPLOY_RULES_SHA256).prompt_blend_rules_sha256
-    assert len(set(allowed)) == 3 and all(re.fullmatch("[0-9a-f]{64}", h) for h in allowed)
-
-
-@pytest.mark.parametrize("unset", ["prompt_blend_rules_sha256", "prompt_blend_validator_hotkey"])
-def test_an_empty_allow_list_or_hotkey_refuses_without_a_fetch(served, log, unset):
+def test_an_empty_hotkey_refuses_without_a_fetch(served, log):
     fetched = served(_payload())
-    config = _config("on", **{unset: [] if unset.endswith("sha256") else ""})
+    config = _config("on", prompt_blend_validator_hotkey="")
     assert _blend(config, {3: 1.0}) == pytest.approx(REDIRECTED)
     assert fetched == [] and log.records[0][0] == "warning"
 

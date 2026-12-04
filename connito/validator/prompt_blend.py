@@ -52,7 +52,6 @@ class _Late(Exception):
 @dataclass(frozen=True)
 class PromptWeights:
     cycle_id: int
-    rules_sha256: str
     validator_hotkey: str
     weights: dict[str, float]
 
@@ -71,16 +70,15 @@ def _number(value) -> float:
 
 def parse_prompt_weights(payload) -> PromptWeights:
     """prompt-record's latest weights: {cycle_id, validator_hotkey, published_at, rules_sha256,
-    weights: {hotkey: w}, total, prompt_weights, prompt_total}. Only `weights` is used, not normalized; the prompt
-    miners' `prompt_weights` and `prompt_total` are not read."""
+    weights: {hotkey: w}, total, prompt_weights, prompt_total}. Only `weights` is used, not normalized; `rules_sha256`
+    and the prompt miners' `prompt_weights` and `prompt_total` are not read."""
     if not isinstance(payload, dict):
         raise BlendRefused("malformed payload: not an object")
-    cycle_id, rules, hotkey, weights = (payload.get(k) for k in
-                                        ("cycle_id", "rules_sha256", "validator_hotkey", "weights"))
+    cycle_id, hotkey, weights = (payload.get(k) for k in ("cycle_id", "validator_hotkey", "weights"))
     if not isinstance(cycle_id, int) or isinstance(cycle_id, bool):
         raise BlendRefused("malformed payload: cycle_id")
-    if not isinstance(rules, str) or not isinstance(hotkey, str) or not isinstance(payload.get("published_at"), str):
-        raise BlendRefused("malformed payload: rules_sha256, validator_hotkey or published_at")
+    if not isinstance(hotkey, str) or not isinstance(payload.get("published_at"), str):
+        raise BlendRefused("malformed payload: validator_hotkey or published_at")
     if not isinstance(weights, dict) or not all(isinstance(hk, str) for hk in weights):
         raise BlendRefused("malformed payload: weights")
     parsed = {hk: _number(w) for hk, w in weights.items()}
@@ -88,7 +86,7 @@ def parse_prompt_weights(payload) -> PromptWeights:
         raise BlendRefused("malformed payload: the weights don't add up to total")
     if not sum(parsed.values()):
         raise BlendRefused("no weights published (total 0)")
-    return PromptWeights(cycle_id, rules, hotkey, parsed)
+    return PromptWeights(cycle_id, hotkey, parsed)
 
 
 def fetch_prompt_weights(url: str, route: str, wallet, deadline: float) -> PromptWeights:
@@ -174,8 +172,6 @@ def _prompt_uid_weights(config, cfg, wallet, metagraph, deadline: float) -> _Pro
     global _last_fetched
     if not cfg.prompt_blend_validator_hotkey:
         raise BlendRefused("no prompt_blend_validator_hotkey configured")
-    if not cfg.prompt_blend_rules_sha256:
-        raise BlendRefused("no prompt_blend_rules_sha256 configured")
     route = TEST_WEIGHTS_ROUTE if cfg.prompt_blend_test_route else WEIGHTS_ROUTE
     reused = None
     try:
@@ -188,8 +184,6 @@ def _prompt_uid_weights(config, cfg, wallet, metagraph, deadline: float) -> _Pro
         _last_fetched = published
     if published.validator_hotkey != cfg.prompt_blend_validator_hotkey:
         raise BlendRefused(f"published by {published.validator_hotkey}, not the configured prompt validator")
-    if published.rules_sha256 not in cfg.prompt_blend_rules_sha256:
-        raise BlendRefused(f"rules_sha256 {published.rules_sha256} not allowed")
     # Test cycles are opened and closed by hand, numbered from 1,000,000,000: cycle-api can't date them.
     if not cfg.prompt_blend_test_route:
         current = current_prompt_cycle(config)
