@@ -22,9 +22,9 @@ define jargon on first use.
 
 | File | Covers |
 |---|---|
-| `architecture.md` | Cycle phases, validator/miner roles, expert-group sharding, foundation/global checkpoint flow, baseline model |
-| `scoring.md` | val_loss → delta_loss → score → chain_weight_stake_weighted chain; no-winner fallback to UID 0; conditions where fields go null |
-| `eval-status.md` | Every `EVAL_STATUS_CODES` value (0–11, 99): code condition + plain meaning + miner-actionable remediation |
+| `architecture.md` | Cycle phases, validator/miner roles, residual experts and shard spec, round baseline flow (stays at the last published one), base model and task data |
+| `scoring.md` | Chain weights: 25 % UID 0 + 75 % miner part via the prompt blend (`prompt_blend_share`), fallbacks to UID 0; why the loss fields are gone; the baseline staying at the last published one |
+| `eval-status.md` | Short note: no eval status is set |
 | `phases.md` | Every phase name, default length, what miners/validators do during it, where the state machine lives in code |
 | `miner-config.md` | Miner-side flags/env vars that matter, defaults, pitfalls |
 | `troubleshooting.md` | Symptom → cause → fix table |
